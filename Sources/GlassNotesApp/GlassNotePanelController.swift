@@ -9,22 +9,30 @@ final class GlassNotePanel: NSPanel {
     override var canBecomeMain: Bool { true }
 }
 
-/// Borderless icon button with a subtle rounded highlight while hovered.
+/// Borderless icon button that brightens its symbol tint on hover without
+/// drawing a background box or stealing focus from the text editor.
 @MainActor
 final class HoverIconButton: NSButton {
+    private static let idleTintColor = NSColor.labelColor.withAlphaComponent(0.45)
+    private static let hoverTintColor = NSColor.labelColor.withAlphaComponent(0.95)
+
+    override var acceptsFirstResponder: Bool { false }
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.cornerRadius = 6
-        layer?.masksToBounds = true
-        setButtonType(.momentaryPushIn)
+        configureAppearance()
     }
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
-        wantsLayer = true
-        layer?.cornerRadius = 6
-        layer?.masksToBounds = true
+        configureAppearance()
+    }
+
+    private func configureAppearance() {
+        focusRingType = .none
+        refusesFirstResponder = true
+        setButtonType(.momentaryChange)
+        contentTintColor = Self.idleTintColor
     }
 
     override func updateTrackingAreas() {
@@ -34,7 +42,7 @@ final class HoverIconButton: NSButton {
         }
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow],
+            options: [.mouseEnteredAndExited, .activeAlways],
             owner: self,
             userInfo: nil
         )
@@ -43,12 +51,13 @@ final class HoverIconButton: NSButton {
 
     override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
-        layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor
+        guard isEnabled else { return }
+        contentTintColor = Self.hoverTintColor
     }
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
-        layer?.backgroundColor = nil
+        contentTintColor = Self.idleTintColor
     }
 }
 
@@ -159,19 +168,10 @@ final class GlassNotePanelController: NSObject, NSWindowDelegate, NSTextViewDele
         topBar.translatesAutoresizingMaskIntoConstraints = false
         containerView.addSubview(topBar)
 
-        // Drag pill indicator: a 32x4 rounded capsule.
-        let dragPill = NSView()
-        dragPill.translatesAutoresizingMaskIntoConstraints = false
-        dragPill.wantsLayer = true
-        dragPill.layer?.cornerRadius = 2
-        dragPill.layer?.masksToBounds = true
-        dragPill.layer?.backgroundColor = NSColor.tertiaryLabelColor.withAlphaComponent(0.45).cgColor
-        topBar.addSubview(dragPill)
-
         let counter = NSTextField(labelWithString: "")
         counter.translatesAutoresizingMaskIntoConstraints = false
         counter.font = NSFont.systemFont(ofSize: 11, weight: .medium)
-        counter.textColor = .secondaryLabelColor
+        counter.textColor = NSColor.labelColor.withAlphaComponent(0.45)
         counter.isHidden = true
         topBar.addSubview(counter)
         counterLabel = counter
@@ -202,12 +202,7 @@ final class GlassNotePanelController: NSObject, NSWindowDelegate, NSTextViewDele
             topBar.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
             topBar.heightAnchor.constraint(equalToConstant: 28),
 
-            dragPill.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 10),
-            dragPill.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-            dragPill.widthAnchor.constraint(equalToConstant: 32),
-            dragPill.heightAnchor.constraint(equalToConstant: 4),
-
-            counter.leadingAnchor.constraint(equalTo: dragPill.trailingAnchor, constant: 8),
+            counter.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 14),
             counter.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
 
             deleteButton.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -10),
@@ -220,13 +215,6 @@ final class GlassNotePanelController: NSObject, NSWindowDelegate, NSTextViewDele
             plus.widthAnchor.constraint(equalToConstant: 26),
             plus.heightAnchor.constraint(equalToConstant: 24),
         ])
-
-        // MARK: Separator (1pt hair line)
-        let separator = NSView()
-        separator.translatesAutoresizingMaskIntoConstraints = false
-        separator.wantsLayer = true
-        separator.layer?.backgroundColor = NSColor.separatorColor.withAlphaComponent(0.35).cgColor
-        containerView.addSubview(separator)
 
         // MARK: Bottom helper toolbar (34pt)
         let todoButton = HoverIconButton(frame: .zero)
@@ -257,13 +245,6 @@ final class GlassNotePanelController: NSObject, NSWindowDelegate, NSTextViewDele
             tooltip: "Bold ** (Command B)",
             action: #selector(GlassNotePanelController.boldButtonClicked(_:))
         )
-        let codeButton = HoverIconButton(frame: .zero)
-        Self.configureIconButton(
-            codeButton,
-            symbolName: "chevron.left.forwardslash.chevron.right",
-            tooltip: "Code ` (Command E)",
-            action: #selector(GlassNotePanelController.inlineCodeButtonClicked(_:))
-        )
         let copy = HoverIconButton(frame: .zero)
         Self.configureIconButton(
             copy,
@@ -282,8 +263,8 @@ final class GlassNotePanelController: NSObject, NSWindowDelegate, NSTextViewDele
         bottomBar.orientation = .horizontal
         bottomBar.alignment = .centerY
         bottomBar.distribution = .fill
-        bottomBar.spacing = 2
-        for button in [todoButton, bulletButton, headingButton, boldButton, codeButton] {
+        bottomBar.spacing = 4
+        for button in [todoButton, bulletButton, headingButton, boldButton] {
             button.setContentHuggingPriority(.required, for: .horizontal)
             button.widthAnchor.constraint(equalToConstant: 26).isActive = true
             button.heightAnchor.constraint(equalToConstant: 24).isActive = true
@@ -308,9 +289,7 @@ final class GlassNotePanelController: NSObject, NSWindowDelegate, NSTextViewDele
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
         scrollView.documentView = editor
-        // The document view follows the clip view width via autoresizing and
-        // grows in height on its own as text is laid out.
-        let scrollHeight = max(0, initialRect.height - 28 - 1 - 34)
+        let scrollHeight = max(0, initialRect.height - 28 - 34)
         editor.frame = NSRect(x: 0, y: 0, width: initialRect.width, height: scrollHeight)
         editor.autoresizingMask = [.width]
         containerView.addSubview(scrollView)
@@ -321,17 +300,12 @@ final class GlassNotePanelController: NSObject, NSWindowDelegate, NSTextViewDele
             scrollView.topAnchor.constraint(equalTo: topBar.bottomAnchor),
             scrollView.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: separator.topAnchor),
-
-            separator.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 10),
-            separator.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -10),
-            separator.bottomAnchor.constraint(equalTo: bottomBar.topAnchor),
-            separator.heightAnchor.constraint(equalToConstant: 1),
+            scrollView.bottomAnchor.constraint(equalTo: bottomBar.topAnchor),
 
             bottomBar.leadingAnchor.constraint(equalTo: containerView.leadingAnchor, constant: 10),
             bottomBar.trailingAnchor.constraint(equalTo: containerView.trailingAnchor, constant: -10),
-            bottomBar.bottomAnchor.constraint(equalTo: containerView.bottomAnchor),
-            bottomBar.heightAnchor.constraint(equalToConstant: 34),
+            bottomBar.bottomAnchor.constraint(equalTo: containerView.bottomAnchor, constant: -2),
+            bottomBar.heightAnchor.constraint(equalToConstant: 32),
         ])
 
 
@@ -339,8 +313,7 @@ final class GlassNotePanelController: NSObject, NSWindowDelegate, NSTextViewDele
 
         panel.delegate = self
         textView.delegate = self
-        // Wire button targets now that self exists.
-        for button in [plus, deleteButton, todoButton, bulletButton, headingButton, boldButton, codeButton, copy] {
+        for button in [plus, deleteButton, todoButton, bulletButton, headingButton, boldButton, copy] {
             button.target = self
         }
     }
@@ -354,7 +327,6 @@ final class GlassNotePanelController: NSObject, NSWindowDelegate, NSTextViewDele
         button.imagePosition = .imageOnly
         button.imageScaling = .scaleProportionallyDown
         button.isBordered = false
-        button.contentTintColor = .secondaryLabelColor
         button.toolTip = tooltip
         button.action = action
     }
@@ -383,10 +355,6 @@ final class GlassNotePanelController: NSObject, NSWindowDelegate, NSTextViewDele
 
     @objc private func boldButtonClicked(_ sender: NSButton) {
         textView.applyBoldToggle()
-    }
-
-    @objc private func inlineCodeButtonClicked(_ sender: NSButton) {
-        textView.applyInlineCodeToggle()
     }
 
     @objc private func copyButtonClicked(_ sender: NSButton) {

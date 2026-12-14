@@ -152,8 +152,7 @@ final class MarkdownNoteTextView: NSTextView {
                     toHaveTrait: .italicFontMask
                 )
             case .inlineCode:
-                attributes[.font] = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-                attributes[.backgroundColor] = NSColor.labelColor.withAlphaComponent(0.08)
+                break
             }
             textStorage.addAttributes(attributes, range: range)
         }
@@ -219,12 +218,6 @@ final class MarkdownNoteTextView: NSTextView {
     func applyBoldToggle() {
         applyMarkdownEdit(
             MarkdownLineEditor.toggleInlineWrap(in: string, selectedRange: selectedRange, marker: "**")
-        )
-    }
-
-    func applyInlineCodeToggle() {
-        applyMarkdownEdit(
-            MarkdownLineEditor.toggleInlineWrap(in: string, selectedRange: selectedRange, marker: "`")
         )
     }
 
@@ -307,10 +300,6 @@ final class MarkdownNoteTextView: NSTextView {
         }
         if !hasShift && characters == "b" {
             applyBoldToggle()
-            return true
-        }
-        if !hasShift && characters == "e" {
-            applyInlineCodeToggle()
             return true
         }
         // Command+Shift+8: keycode 28 is the ANSI "8" position; on a Spanish
