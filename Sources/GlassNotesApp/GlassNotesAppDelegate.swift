@@ -59,6 +59,15 @@ final class GlassNotesAppDelegate: NSObject, NSApplicationDelegate {
         hotkey = nil
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if state?.visibility == .visible {
+            applyVisibilityFromState()
+        } else {
+            dispatch(.showBoard(screenVisibleFrame: screenVisibleFrame(), now: Date()))
+        }
+        return true
+    }
+
     private static func parseCommandLineArguments() -> (notesDirectoryURL: URL?, startHidden: Bool) {
         var notesDirectoryURL: URL?
         var startHidden = false
