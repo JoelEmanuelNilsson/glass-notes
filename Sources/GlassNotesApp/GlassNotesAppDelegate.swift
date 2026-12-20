@@ -1,17 +1,15 @@
 import AppKit
 import GlassNotesCore
 
-/// Owns the board state, the per-note panels, the menu-bar status item, and
-/// the global `ç` hotkey. All state changes flow through
-/// `StickyBoardReducer`; this delegate only applies the resulting effects
-/// (persistence, panel sync, visibility) synchronously.
+/// Owns the single continuous note state, panel controller, menu-bar status
+/// item, and global `ç` hotkey.
 @MainActor
 final class GlassNotesAppDelegate: NSObject, NSApplicationDelegate {
-    private var state: StickyBoardState?
+    private var state: SingleNoteState?
     private var store: StickyNoteFileStore?
     private var hotkey: GlobalCedillaHotkey?
     private var statusItem: NSStatusItem?
-    private var controllers: [StickyNoteId: GlassNotePanelController] = [:]
+    private var controller: GlassNotePanelController?
 
     // MARK: - Launch
 
@@ -26,15 +24,30 @@ final class GlassNotesAppDelegate: NSObject, NSApplicationDelegate {
         buildMainMenu()
         installStatusItem()
 
-        var loadedState: StickyBoardState
+        var loadedState: SingleNoteState
         do {
-            loadedState = try store.loadBoardState()
+            loadedState = try store.loadState()
         } catch {
-            NSLog("Glass Notes: failed to load board state: %@", error.localizedDescription)
-            loadedState = StickyBoardState(visibility: .hidden, notes: [], activeNoteId: nil)
+            NSLog("Glass Notes: failed to load note state: %@", error.localizedDescription)
+            loadedState = SingleNoteState()
+        }
+        if loadedState.frame == nil {
+            loadedState.frame = StickyNoteFrame.centered(in: screenVisibleFrame())
         }
         state = loadedState
-        syncPanelsFromState()
+
+        let panelController = GlassNotePanelController(
+            initialFrame: loadedState.frame ?? StickyNoteFrame.centered(in: screenVisibleFrame()),
+            initialContent: loadedState.markdownContent,
+            historyFileURL: store.historyFileURL
+        )
+        panelController.onTextChange = { [weak self] text in
+            self?.dispatch(.updateContent(markdownContent: text, now: Date()))
+        }
+        panelController.onFrameChange = { [weak self] frame in
+            self?.dispatch(.updateFrame(frame: frame))
+        }
+        controller = panelController
 
         let hotkey = GlobalCedillaHotkey { [weak self] in
             self?.toggleVisibility()
@@ -43,18 +56,14 @@ final class GlassNotesAppDelegate: NSObject, NSApplicationDelegate {
         self.hotkey = hotkey
 
         if startHidden {
-            if state?.visibility == .visible {
-                dispatch(.hideBoard)
-            }
+            dispatch(.hide)
         } else {
-            dispatch(.showBoard(screenVisibleFrame: screenVisibleFrame(), now: Date()))
+            dispatch(.show(screenVisibleFrame: screenVisibleFrame()))
         }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        for controller in controllers.values {
-            controller.flushPendingChanges()
-        }
+        controller?.flushPendingChanges()
         hotkey?.stop()
         hotkey = nil
     }
@@ -63,7 +72,7 @@ final class GlassNotesAppDelegate: NSObject, NSApplicationDelegate {
         if state?.visibility == .visible {
             applyVisibilityFromState()
         } else {
-            dispatch(.showBoard(screenVisibleFrame: screenVisibleFrame(), now: Date()))
+            dispatch(.show(screenVisibleFrame: screenVisibleFrame()))
         }
         return true
     }
@@ -111,25 +120,18 @@ final class GlassNotesAppDelegate: NSObject, NSApplicationDelegate {
         // File menu
         let fileMenuItem = NSMenuItem(title: "File", action: nil, keyEquivalent: "")
         let fileMenu = NSMenu(title: "File")
-        let newNoteItem = NSMenuItem(
-            title: "New Note",
-            action: #selector(GlassNotesAppDelegate.newNoteAction(_:)),
-            keyEquivalent: "n"
-        )
-        newNoteItem.target = self
-        fileMenu.addItem(newNoteItem)
-        let deleteNoteItem = NSMenuItem(
-            title: "Delete Note",
-            action: #selector(GlassNotesAppDelegate.deleteActiveNoteAction(_:)),
+        let hideNoteItem = NSMenuItem(
+            title: "Hide Note",
+            action: #selector(GlassNotesAppDelegate.hideNoteAction(_:)),
             keyEquivalent: "w"
         )
-        deleteNoteItem.target = self
-        fileMenu.addItem(deleteNoteItem)
+        hideNoteItem.target = self
+        fileMenu.addItem(hideNoteItem)
         fileMenuItem.submenu = fileMenu
         mainMenu.addItem(fileMenuItem)
 
-        // Edit menu (undo/redo/cut/copy/paste/select-all ride the responder
-        // chain to the focused text view; targets stay nil on purpose)
+        // Edit menu (targets stay nil so actions ride the responder chain to
+        // MarkdownNoteTextView, including our persistent undo/redo)
         let editMenuItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
         let editMenu = NSMenu(title: "Edit")
         editMenu.addItem(NSMenuItem(title: "Undo", action: Selector(("undo:")), keyEquivalent: "z"))
@@ -182,23 +184,13 @@ final class GlassNotesAppDelegate: NSObject, NSApplicationDelegate {
         guard let state else { return menu }
 
         let isVisible = state.visibility == .visible
-        let toggleTitle = isVisible ? "Hide Notes (ç)" : "Show Notes (ç)"
         let toggleItem = NSMenuItem(
-            title: toggleTitle,
+            title: isVisible ? "Hide Note (ç)" : "Show Note (ç)",
             action: #selector(GlassNotesAppDelegate.toggleVisibilityAction(_:)),
             keyEquivalent: ""
         )
         toggleItem.target = self
         menu.addItem(toggleItem)
-
-        let newNoteItem = NSMenuItem(
-            title: "New Note (\(state.notes.count)/\(StickyBoardState.maxNoteCount))",
-            action: #selector(GlassNotesAppDelegate.newNoteAction(_:)),
-            keyEquivalent: ""
-        )
-        newNoteItem.target = self
-        newNoteItem.isEnabled = state.canAddNote
-        menu.addItem(newNoteItem)
 
         menu.addItem(NSMenuItem.separator())
 
@@ -223,57 +215,47 @@ final class GlassNotesAppDelegate: NSObject, NSApplicationDelegate {
     @objc private func openNotesFolderAction(_ sender: Any?) {
         guard let store else { return }
         try? FileManager.default.createDirectory(
-            at: store.notesDirectoryURL,
+            at: store.baseDirectoryURL,
             withIntermediateDirectories: true
         )
-        NSWorkspace.shared.open(store.notesDirectoryURL)
+        NSWorkspace.shared.open(store.baseDirectoryURL)
     }
 
-    // MARK: - Menu actions
+    // MARK: - Actions
 
-    @objc func newNoteAction(_ sender: Any?) {
-        dispatch(.addNote(screenVisibleFrame: screenVisibleFrame(), now: Date()))
-    }
-
-    @objc func deleteActiveNoteAction(_ sender: Any?) {
-        guard let state, let activeNoteId = state.activeNoteId else { return }
-        dispatch(.deleteNote(id: activeNoteId))
+    @objc func hideNoteAction(_ sender: Any?) {
+        guard let state, state.visibility == .visible else { return }
+        controller?.flushPendingChanges()
+        dispatch(.hide)
     }
 
     @objc private func toggleVisibilityAction(_ sender: Any?) {
         toggleVisibility()
     }
 
-    /// Shows the board when hidden, hides it (returning focus to the
-    /// previously active app) when visible. This is the `ç` hotkey action
-    /// and the left-click status item action.
     func toggleVisibility() {
         guard let state else { return }
         if state.visibility == .visible {
-            for controller in controllers.values {
-                controller.flushPendingChanges()
-            }
-            dispatch(.hideBoard)
+            hideNoteAction(nil)
         } else {
-            dispatch(.toggleVisibility(screenVisibleFrame: screenVisibleFrame(), now: Date()))
+            dispatch(.toggleVisibility(screenVisibleFrame: screenVisibleFrame()))
         }
     }
 
     // MARK: - Reducer plumbing
 
-    private func dispatch(_ action: StickyBoardAction) {
+    private func dispatch(_ action: SingleNoteAction) {
         guard var currentState = state else { return }
         let previousVisibility = currentState.visibility
-        let effect = StickyBoardReducer.reduce(&currentState, action: action)
+        let effect = SingleNoteReducer.reduce(&currentState, action: action)
         state = currentState
         handleEffect(effect, state: currentState)
-        syncPanelsFromState()
 
         let shouldApplyVisibility: Bool
         switch action {
-        case .toggleVisibility, .showBoard, .hideBoard, .addNote, .deleteNote:
+        case .toggleVisibility, .show, .hide:
             shouldApplyVisibility = true
-        case .updateNoteContent, .updateNoteFrame, .focusNote:
+        case .updateContent, .updateFrame:
             shouldApplyVisibility = currentState.visibility != previousVisibility
         }
         if shouldApplyVisibility {
@@ -281,100 +263,35 @@ final class GlassNotesAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func handleEffect(_ effect: StickyBoardEffect, state: StickyBoardState) {
+    private func handleEffect(_ effect: SingleNoteEffect, state: SingleNoteState) {
         guard let store else { return }
         do {
             switch effect {
             case .none:
                 break
-            case .persistLayout:
-                try store.saveLayout(for: state)
-            case .persistNoteAndLayout(let noteId):
-                if let note = state.notes.first(where: { $0.id == noteId }) {
-                    try store.saveNote(note, in: state)
-                }
-            case .deleteNoteFileAndPersistLayout(let noteId):
-                try store.deleteNoteFile(id: noteId, in: state)
-            case .noteLimitReached:
-                NSSound.beep()
+            case .persistMetadata:
+                try store.saveMetadata(for: state)
+            case .persistContentAndMetadata:
+                try store.save(state: state)
             }
         } catch {
-            NSLog("Glass Notes: failed to apply board effect: %@", error.localizedDescription)
-        }
-    }
-
-    // MARK: - Panel sync and visibility
-
-    private func syncPanelsFromState() {
-        guard let state else { return }
-
-        let liveIds = Set(state.notes.map { $0.id })
-        let removedIds = controllers.keys.filter { !liveIds.contains($0) }
-        for noteId in removedIds {
-            controllers.removeValue(forKey: noteId)?.tearDown()
-        }
-
-        for (index, note) in state.notes.enumerated() {
-            if let existing = controllers[note.id] {
-                existing.sync(
-                    note: note,
-                    noteIndex: index,
-                    totalCount: state.notes.count,
-                    canAddNote: state.canAddNote
-                )
-            } else {
-                let controller = GlassNotePanelController(
-                    noteId: note.id,
-                    initialFrame: note.frame,
-                    initialContent: note.markdownContent
-                )
-                controller.onTextChange = { [weak self] noteId, text in
-                    self?.dispatch(.updateNoteContent(id: noteId, markdownContent: text, now: Date()))
-                }
-                controller.onFrameChange = { [weak self] noteId, frame in
-                    self?.dispatch(.updateNoteFrame(id: noteId, frame: frame))
-                }
-                controller.onNewNote = { [weak self] in
-                    self?.newNoteAction(nil)
-                }
-                controller.onDeleteNote = { [weak self] noteId in
-                    self?.dispatch(.deleteNote(id: noteId))
-                }
-                controller.onFocus = { [weak self] noteId in
-                    guard let self, self.state?.activeNoteId != noteId else { return }
-                    self.dispatch(.focusNote(id: noteId))
-                }
-                controllers[note.id] = controller
-                controller.sync(
-                    note: note,
-                    noteIndex: index,
-                    totalCount: state.notes.count,
-                    canAddNote: state.canAddNote
-                )
-            }
+            NSLog("Glass Notes: failed to persist note state: %@", error.localizedDescription)
         }
     }
 
     private func applyVisibilityFromState() {
-        guard let state else { return }
-
+        guard let state, let controller else { return }
         switch state.visibility {
         case .visible:
             NSApp.activate(ignoringOtherApps: true)
-            for controller in controllers.values {
-                controller.showPanel()
+            if let frame = state.frame {
+                controller.syncFrame(frame)
             }
-            if let activeNoteId = state.activeNoteId, let controller = controllers[activeNoteId] {
-                controller.window.makeKeyAndOrderFront(nil)
-                controller.focusEditor()
-            } else if let firstNote = state.notes.first, let controller = controllers[firstNote.id] {
-                controller.window.makeKeyAndOrderFront(nil)
-                controller.focusEditor()
-            }
+            controller.showPanel()
+            controller.window.makeKeyAndOrderFront(nil)
+            controller.focusEditor()
         case .hidden:
-            for controller in controllers.values {
-                controller.hidePanel()
-            }
+            controller.hidePanel()
             NSApp.hide(nil)
         }
     }

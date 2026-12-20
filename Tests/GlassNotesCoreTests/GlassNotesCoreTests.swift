@@ -78,21 +78,6 @@ final class GlassNotesCoreTestImpl {
     private let now = Date(timeIntervalSince1970: 1_700_000_000)
     private let later = Date(timeIntervalSince1970: 1_700_000_100)
 
-    private func makeNote(
-        x: Double = 10,
-        y: Double = 20,
-        width: Double = 300,
-        height: Double = 320,
-        content: String = ""
-    ) -> StickyNoteRecord {
-        StickyNoteRecord(
-            frame: StickyNoteFrame(x: x, y: y, width: width, height: height),
-            markdownContent: content,
-            createdAt: now,
-            updatedAt: now
-        )
-    }
-
     private func applying(_ result: MarkdownEditResult, to text: String) -> String {
         (text as NSString).replacingCharacters(in: result.replacementRange, with: result.replacementText)
     }
@@ -105,355 +90,76 @@ final class GlassNotesCoreTestImpl {
         NSRange(location: location, length: 0)
     }
 
-    // MARK: - Model basics
+    // MARK: - SingleNoteReducer
 
-    func testStickyNoteIdFilenameIsLowercasedUUIDMarkdown() {
-        let id = StickyNoteId(UUID(uuidString: "3F2504E0-4F89-41D3-9A0C-0305E82C3301")!)
-        XCTAssertEqual(id.filename, "3f2504e0-4f89-41d3-9a0c-0305e82c3301.md")
-    }
-
-    func testFrameConstantsAndCanAddNote() {
+    func testFrameConstantsAndHelpers() {
         XCTAssertEqual(StickyNoteFrame.defaultWidth, 300)
         XCTAssertEqual(StickyNoteFrame.defaultHeight, 320)
         XCTAssertEqual(StickyNoteFrame.minWidth, 240)
         XCTAssertEqual(StickyNoteFrame.minHeight, 190)
-        XCTAssertEqual(StickyBoardState.maxNoteCount, 10)
-
-        var state = StickyBoardState()
-        XCTAssertTrue(state.canAddNote)
-        XCTAssertEqual(state.visibility, .hidden)
-        for _ in 0..<10 {
-            state.notes.append(makeNote())
-        }
-        XCTAssertFalse(state.canAddNote)
-    }
-
-    // MARK: - Reducer: visibility
-
-    func testToggleVisibilityFromHiddenSpawnsCenteredFirstNote() {
-        var state = StickyBoardState()
-        let effect = StickyBoardReducer.reduce(
-            &state,
-            action: .toggleVisibility(screenVisibleFrame: screen, now: now)
-        )
-        XCTAssertEqual(state.visibility, .visible)
-        XCTAssertEqual(state.notes.count, 1)
-        let note = state.notes[0]
-        XCTAssertEqual(note.frame, StickyNoteFrame(x: 350, y: 240, width: 300, height: 320))
-        XCTAssertEqual(note.createdAt, now)
-        XCTAssertEqual(note.updatedAt, now)
-        XCTAssertEqual(state.activeNoteId, note.id)
-        XCTAssertEqual(effect, .persistNoteAndLayout(note.id))
-    }
-
-    func testToggleVisibilityFromVisibleHidesBoard() {
-        let note = makeNote()
-        var state = StickyBoardState(visibility: .visible, notes: [note], activeNoteId: note.id)
-        let before = state
-        let effect = StickyBoardReducer.reduce(
-            &state,
-            action: .toggleVisibility(screenVisibleFrame: screen, now: later)
-        )
-        XCTAssertEqual(state.visibility, .hidden)
-        XCTAssertEqual(state.notes, before.notes)
-        XCTAssertEqual(state.activeNoteId, note.id)
-        XCTAssertEqual(effect, .persistLayout)
-    }
-
-    func testToggleVisibilityFromHiddenKeepsExistingNotesAndValidActiveNote() {
-        let first = makeNote()
-        let second = makeNote(x: 50)
-        var state = StickyBoardState(visibility: .hidden, notes: [first, second], activeNoteId: first.id)
-        let effect = StickyBoardReducer.reduce(
-            &state,
-            action: .toggleVisibility(screenVisibleFrame: screen, now: now)
-        )
-        XCTAssertEqual(state.visibility, .visible)
-        XCTAssertEqual(state.notes.count, 2)
-        XCTAssertEqual(state.activeNoteId, first.id)
-        XCTAssertEqual(effect, .persistLayout)
-    }
-
-    func testToggleVisibilityFromHiddenFallsBackToLastNoteWhenActiveIsInvalid() {
-        let first = makeNote()
-        let second = makeNote(x: 50)
-        var dangling = StickyBoardState(
-            visibility: .hidden,
-            notes: [first, second],
-            activeNoteId: StickyNoteId()
-        )
-        _ = StickyBoardReducer.reduce(
-            &dangling,
-            action: .toggleVisibility(screenVisibleFrame: screen, now: now)
-        )
-        XCTAssertEqual(dangling.activeNoteId, second.id)
-
-        var noActive = StickyBoardState(visibility: .hidden, notes: [first, second], activeNoteId: nil)
-        _ = StickyBoardReducer.reduce(
-            &noActive,
-            action: .showBoard(screenVisibleFrame: screen, now: now)
-        )
-        XCTAssertEqual(noActive.activeNoteId, second.id)
-    }
-
-    func testShowBoardWhenVisibleIsNoOp() {
-        let note = makeNote()
-        var state = StickyBoardState(visibility: .visible, notes: [note], activeNoteId: note.id)
-        let before = state
-        let effect = StickyBoardReducer.reduce(
-            &state,
-            action: .showBoard(screenVisibleFrame: screen, now: later)
-        )
-        XCTAssertEqual(state, before)
-        XCTAssertEqual(effect, .none)
-    }
-
-    func testShowBoardFromHiddenSpawnsFirstNoteWhenEmpty() {
-        var state = StickyBoardState()
-        let effect = StickyBoardReducer.reduce(
-            &state,
-            action: .showBoard(screenVisibleFrame: screen, now: now)
-        )
-        XCTAssertEqual(state.visibility, .visible)
-        XCTAssertEqual(state.notes.count, 1)
-        XCTAssertEqual(effect, .persistNoteAndLayout(state.notes[0].id))
-    }
-
-    func testHideBoard() {
-        let note = makeNote()
-        var visible = StickyBoardState(visibility: .visible, notes: [note], activeNoteId: note.id)
         XCTAssertEqual(
-            StickyBoardReducer.reduce(&visible, action: .hideBoard),
-            .persistLayout
+            StickyNoteFrame.centered(in: screen),
+            StickyNoteFrame(x: 350, y: 240, width: 300, height: 320)
         )
-        XCTAssertEqual(visible.visibility, .hidden)
-
-        var hidden = StickyBoardState(visibility: .hidden, notes: [note], activeNoteId: note.id)
-        let before = hidden
-        XCTAssertEqual(StickyBoardReducer.reduce(&hidden, action: .hideBoard), .none)
-        XCTAssertEqual(hidden, before)
+        XCTAssertEqual(
+            StickyNoteFrame(x: 10, y: 20, width: 100, height: 50).clampedToMinSize(),
+            StickyNoteFrame(x: 10, y: 20, width: 240, height: 190)
+        )
     }
 
-    // MARK: - Reducer: add / delete notes
-
-    func testAddNoteCascadesFromAnchorBy28Points() {
-        var state = StickyBoardState()
-        _ = StickyBoardReducer.reduce(
-            &state,
-            action: .toggleVisibility(screenVisibleFrame: screen, now: now)
-        )
-        let first = state.notes[0]
-        let effect = StickyBoardReducer.reduce(
-            &state,
-            action: .addNote(screenVisibleFrame: screen, now: later)
-        )
-        XCTAssertEqual(state.notes.count, 2)
-        let second = state.notes[1]
-        XCTAssertEqual(second.frame, StickyNoteFrame(x: 378, y: 212, width: 300, height: 320))
-        XCTAssertEqual(second.createdAt, later)
-        XCTAssertEqual(state.activeNoteId, second.id)
-        XCTAssertEqual(state.visibility, .visible)
-        XCTAssertNotEqual(state.activeNoteId, first.id)
-        XCTAssertEqual(effect, .persistNoteAndLayout(second.id))
-
-        _ = StickyBoardReducer.reduce(
-            &state,
-            action: .addNote(screenVisibleFrame: screen, now: later)
-        )
-        XCTAssertEqual(state.notes[2].frame, StickyNoteFrame(x: 406, y: 184, width: 300, height: 320))
-    }
-
-    func testAddNoteClampsOffsetFrameInsideScreen() {
-        let anchor = makeNote(x: 900, y: 10)
-        var state = StickyBoardState(visibility: .visible, notes: [anchor], activeNoteId: anchor.id)
-        _ = StickyBoardReducer.reduce(
-            &state,
-            action: .addNote(screenVisibleFrame: screen, now: now)
-        )
-        // 900 + 28 would leave the screen: clamp to 1000 - 300.
-        // 10 - 28 would go above the screen: clamp to 0.
-        XCTAssertEqual(state.notes[1].frame, StickyNoteFrame(x: 700, y: 0, width: 300, height: 320))
-    }
-
-    func testAddNoteWithNoAnchorCentersAndShowsBoard() {
-        var state = StickyBoardState(visibility: .hidden)
-        let effect = StickyBoardReducer.reduce(
-            &state,
-            action: .addNote(screenVisibleFrame: screen, now: now)
+    func testSingleNoteToggleVisibilityAndShowHide() {
+        var state = SingleNoteState()
+        XCTAssertEqual(
+            SingleNoteReducer.reduce(&state, action: .toggleVisibility(screenVisibleFrame: screen)),
+            .persistMetadata
         )
         XCTAssertEqual(state.visibility, .visible)
-        XCTAssertEqual(state.notes[0].frame, StickyNoteFrame(x: 350, y: 240, width: 300, height: 320))
-        XCTAssertEqual(effect, .persistNoteAndLayout(state.notes[0].id))
-    }
-
-    func testAddNoteUpToTenThenEleventhIsRejectedWithNoteLimitReached() {
-        var state = StickyBoardState()
-        _ = StickyBoardReducer.reduce(
-            &state,
-            action: .toggleVisibility(screenVisibleFrame: screen, now: now)
-        )
-        for expectedCount in 2...10 {
-            let effect = StickyBoardReducer.reduce(
-                &state,
-                action: .addNote(screenVisibleFrame: screen, now: now)
-            )
-            XCTAssertEqual(state.notes.count, expectedCount)
-            XCTAssertEqual(effect, .persistNoteAndLayout(state.notes.last!.id))
-            XCTAssertEqual(state.activeNoteId, state.notes.last!.id)
-        }
-        XCTAssertFalse(state.canAddNote)
-
-        let before = state
-        let effect = StickyBoardReducer.reduce(
-            &state,
-            action: .addNote(screenVisibleFrame: screen, now: later)
-        )
-        XCTAssertEqual(effect, .noteLimitReached)
-        XCTAssertEqual(state, before)
-    }
-
-    func testDeleteNonActiveNoteKeepsActiveNote() {
-        let first = makeNote()
-        let second = makeNote(x: 50)
-        let third = makeNote(x: 90)
-        var state = StickyBoardState(
-            visibility: .visible,
-            notes: [first, second, third],
-            activeNoteId: second.id
-        )
-        let effect = StickyBoardReducer.reduce(&state, action: .deleteNote(id: first.id))
-        XCTAssertEqual(state.notes.map(\.id), [second.id, third.id])
-        XCTAssertEqual(state.activeNoteId, second.id)
-        XCTAssertEqual(state.visibility, .visible)
-        XCTAssertEqual(effect, .deleteNoteFileAndPersistLayout(first.id))
-    }
-
-    func testDeleteActiveNoteActivatesLastRemainingNote() {
-        let first = makeNote()
-        let second = makeNote(x: 50)
-        let third = makeNote(x: 90)
-        var state = StickyBoardState(
-            visibility: .visible,
-            notes: [first, second, third],
-            activeNoteId: second.id
-        )
-        _ = StickyBoardReducer.reduce(&state, action: .deleteNote(id: second.id))
-        XCTAssertEqual(state.activeNoteId, third.id)
-    }
-
-    func testDeleteWithDanglingActiveFallsBackToLastNote() {
-        let first = makeNote()
-        let second = makeNote(x: 50)
-        var state = StickyBoardState(
-            visibility: .visible,
-            notes: [first, second],
-            activeNoteId: StickyNoteId()
-        )
-        _ = StickyBoardReducer.reduce(&state, action: .deleteNote(id: first.id))
-        XCTAssertEqual(state.activeNoteId, second.id)
-    }
-
-    func testDeleteLastNoteHidesBoardAndClearsActive() {
-        let only = makeNote()
-        var state = StickyBoardState(visibility: .visible, notes: [only], activeNoteId: only.id)
-        let effect = StickyBoardReducer.reduce(&state, action: .deleteNote(id: only.id))
-        XCTAssertTrue(state.notes.isEmpty)
-        XCTAssertEqual(state.visibility, .hidden)
-        XCTAssertNil(state.activeNoteId)
-        XCTAssertEqual(effect, .deleteNoteFileAndPersistLayout(only.id))
-    }
-
-    func testDeleteAbsentNoteIsNoOp() {
-        let note = makeNote()
-        var state = StickyBoardState(visibility: .visible, notes: [note], activeNoteId: note.id)
-        let before = state
-        let effect = StickyBoardReducer.reduce(&state, action: .deleteNote(id: StickyNoteId()))
-        XCTAssertEqual(state, before)
-        XCTAssertEqual(effect, .none)
-    }
-
-    // MARK: - Reducer: content, frame, focus
-
-    func testUpdateNoteContent() {
-        let note = makeNote(content: "old")
-        var state = StickyBoardState(visibility: .visible, notes: [note], activeNoteId: note.id)
-
-        let unchanged = StickyBoardReducer.reduce(
-            &state,
-            action: .updateNoteContent(id: note.id, markdownContent: "old", now: later)
-        )
-        XCTAssertEqual(unchanged, .none)
-        XCTAssertEqual(state.notes[0].updatedAt, now)
-        XCTAssertEqual(state.notes[0].markdownContent, "old")
-
-        let changed = StickyBoardReducer.reduce(
-            &state,
-            action: .updateNoteContent(id: note.id, markdownContent: "new", now: later)
-        )
-        XCTAssertEqual(changed, .persistNoteAndLayout(note.id))
-        XCTAssertEqual(state.notes[0].markdownContent, "new")
-        XCTAssertEqual(state.notes[0].updatedAt, later)
-
-        let missing = StickyBoardReducer.reduce(
-            &state,
-            action: .updateNoteContent(id: StickyNoteId(), markdownContent: "x", now: later)
-        )
-        XCTAssertEqual(missing, .none)
-    }
-
-    func testUpdateNoteFrameClampsToMinimumSize() {
-        let note = makeNote(x: 10, y: 20, width: 300, height: 320)
-        var state = StickyBoardState(visibility: .visible, notes: [note], activeNoteId: note.id)
-
-        let effect = StickyBoardReducer.reduce(
-            &state,
-            action: .updateNoteFrame(
-                id: note.id,
-                frame: StickyNoteFrame(x: 50, y: 60, width: 100, height: 100)
-            )
-        )
-        XCTAssertEqual(state.notes[0].frame, StickyNoteFrame(x: 50, y: 60, width: 240, height: 190))
-        XCTAssertEqual(effect, .persistLayout)
-
-        let sameAfterClamp = StickyBoardReducer.reduce(
-            &state,
-            action: .updateNoteFrame(
-                id: note.id,
-                frame: StickyNoteFrame(x: 50, y: 60, width: 10, height: 10)
-            )
-        )
-        XCTAssertEqual(sameAfterClamp, .none)
-        XCTAssertEqual(state.notes[0].frame, StickyNoteFrame(x: 50, y: 60, width: 240, height: 190))
-
-        let missing = StickyBoardReducer.reduce(
-            &state,
-            action: .updateNoteFrame(id: StickyNoteId(), frame: StickyNoteFrame(x: 0, y: 0, width: 300, height: 300))
-        )
-        XCTAssertEqual(missing, .none)
-    }
-
-    func testFocusNote() {
-        let first = makeNote()
-        let second = makeNote(x: 50)
-        var state = StickyBoardState(visibility: .visible, notes: [first, second], activeNoteId: first.id)
+        XCTAssertEqual(state.frame, StickyNoteFrame(x: 350, y: 240, width: 300, height: 320))
 
         XCTAssertEqual(
-            StickyBoardReducer.reduce(&state, action: .focusNote(id: second.id)),
-            .persistLayout
-        )
-        XCTAssertEqual(state.activeNoteId, second.id)
-
-        XCTAssertEqual(
-            StickyBoardReducer.reduce(&state, action: .focusNote(id: second.id)),
+            SingleNoteReducer.reduce(&state, action: .show(screenVisibleFrame: screen)),
             .none
         )
-        XCTAssertEqual(state.activeNoteId, second.id)
 
         XCTAssertEqual(
-            StickyBoardReducer.reduce(&state, action: .focusNote(id: StickyNoteId())),
+            SingleNoteReducer.reduce(&state, action: .hide),
+            .persistMetadata
+        )
+        XCTAssertEqual(state.visibility, .hidden)
+
+        XCTAssertEqual(SingleNoteReducer.reduce(&state, action: .hide), .none)
+    }
+
+    func testSingleNoteUpdateContentAndFrame() {
+        var state = SingleNoteState(
+            visibility: .visible,
+            frame: StickyNoteFrame(x: 10, y: 20, width: 300, height: 320),
+            markdownContent: "old",
+            updatedAt: now
+        )
+        XCTAssertEqual(
+            SingleNoteReducer.reduce(&state, action: .updateContent(markdownContent: "old", now: later)),
             .none
         )
-        XCTAssertEqual(state.activeNoteId, second.id)
+        XCTAssertEqual(state.updatedAt, now)
+
+        XCTAssertEqual(
+            SingleNoteReducer.reduce(&state, action: .updateContent(markdownContent: "new", now: later)),
+            .persistContentAndMetadata
+        )
+        XCTAssertEqual(state.markdownContent, "new")
+        XCTAssertEqual(state.updatedAt, later)
+
+        XCTAssertEqual(
+            SingleNoteReducer.reduce(&state, action: .updateFrame(frame: StickyNoteFrame(x: 50, y: 60, width: 100, height: 100))),
+            .persistMetadata
+        )
+        XCTAssertEqual(state.frame, StickyNoteFrame(x: 50, y: 60, width: 240, height: 190))
+
+        XCTAssertEqual(
+            SingleNoteReducer.reduce(&state, action: .updateFrame(frame: StickyNoteFrame(x: 50, y: 60, width: 10, height: 10))),
+            .none
+        )
     }
 
     // MARK: - File store
@@ -474,117 +180,201 @@ final class GlassNotesCoreTestImpl {
         return StickyNoteFileStore(baseDirectoryURL: url)
     }
 
-    private func makePersistedState() -> (state: StickyBoardState, first: StickyNoteRecord, second: StickyNoteRecord) {
-        let first = StickyNoteRecord(
-            frame: StickyNoteFrame(x: 10, y: 20, width: 300, height: 320),
-            markdownContent: "# Café ç\n\n- [ ] buy 😀 milk",
-            createdAt: now,
-            updatedAt: now
-        )
-        let second = StickyNoteRecord(
-            frame: StickyNoteFrame(x: 40, y: 50, width: 280, height: 300),
-            markdownContent: "second *note*",
-            createdAt: Date(timeIntervalSince1970: 1_700_000_200),
-            updatedAt: Date(timeIntervalSince1970: 1_700_000_300)
-        )
-        let state = StickyBoardState(visibility: .visible, notes: [first, second], activeNoteId: second.id)
-        return (state, first, second)
-    }
-
     func testFileStoreURLsAndDefaultDirectory() {
         let store = makeStore()
         XCTAssertEqual(
-            store.notesDirectoryURL,
-            store.baseDirectoryURL.appendingPathComponent("notes", isDirectory: true)
+            store.noteFileURL,
+            store.baseDirectoryURL.appendingPathComponent("note.md", isDirectory: false)
         )
         XCTAssertEqual(
-            store.layoutFileURL,
-            store.baseDirectoryURL.appendingPathComponent("board-layout.json", isDirectory: false)
+            store.stateFileURL,
+            store.baseDirectoryURL.appendingPathComponent("state.json", isDirectory: false)
+        )
+        XCTAssertEqual(
+            store.historyFileURL,
+            store.baseDirectoryURL.appendingPathComponent("history.jsonl", isDirectory: false)
         )
         let defaultURL = StickyNoteFileStore.defaultDirectoryURL()
         XCTAssertEqual(defaultURL.lastPathComponent, "GlassNotes")
         XCTAssertTrue(defaultURL.path.contains("Application Support"))
     }
 
-    func testFileStoreLoadsEmptyHiddenStateWhenNoLayoutExists() throws {
+    func testFileStoreLoadsDefaultWhenEmpty() throws {
         let store = makeStore()
-        let loaded = try store.loadBoardState()
-        XCTAssertEqual(loaded, StickyBoardState())
+        let loaded = try store.loadState()
         XCTAssertEqual(loaded.visibility, .hidden)
+        XCTAssertNil(loaded.frame)
+        XCTAssertEqual(loaded.markdownContent, "")
     }
 
-    func testFileStoreRoundTripWritesPlainMarkdownFilesAndLayout() throws {
+    func testFileStoreRoundTripWritesNoteAndState() throws {
         let store = makeStore()
-        let (state, first, second) = makePersistedState()
-
-        try store.saveNote(first, in: state)
-        try store.saveNote(second, in: state)
-
-        let firstFileURL = store.notesDirectoryURL.appendingPathComponent(first.id.filename)
-        let secondFileURL = store.notesDirectoryURL.appendingPathComponent(second.id.filename)
-        XCTAssertEqual(try String(contentsOf: firstFileURL, encoding: .utf8), first.markdownContent)
-        XCTAssertEqual(try String(contentsOf: secondFileURL, encoding: .utf8), second.markdownContent)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: store.layoutFileURL.path))
-
-        let layoutText = try String(contentsOf: store.layoutFileURL, encoding: .utf8)
-        XCTAssertTrue(layoutText.contains("\"visible\""))
-        XCTAssertTrue(layoutText.contains("\n"))
-
-        XCTAssertEqual(try store.loadBoardState(), state)
-    }
-
-    func testFileStoreMissingNoteFileLoadsAsEmptyContent() throws {
-        let store = makeStore()
-        let (state, _, second) = makePersistedState()
-        try store.saveNote(second, in: state)
-        try FileManager.default.removeItem(
-            at: store.notesDirectoryURL.appendingPathComponent(second.id.filename)
-        )
-
-        let loaded = try store.loadBoardState()
-        XCTAssertEqual(loaded.notes.count, 2)
-        XCTAssertEqual(loaded.notes[1].markdownContent, "")
-        XCTAssertEqual(loaded.notes[1].id, second.id)
-        XCTAssertEqual(loaded.notes[1].frame, second.frame)
-    }
-
-    func testFileStoreDeleteNoteFileRemovesMarkdownAndPersistsLayout() throws {
-        let store = makeStore()
-        let (state, first, second) = makePersistedState()
-        try store.saveNote(first, in: state)
-        try store.saveNote(second, in: state)
-
-        let remaining = StickyBoardState(
+        let state = SingleNoteState(
             visibility: .visible,
-            notes: [second],
-            activeNoteId: second.id
+            frame: StickyNoteFrame(x: 10, y: 20, width: 320, height: 400),
+            markdownContent: "# Café ç\n\n- [ ] buy 😀 milk",
+            updatedAt: now
         )
-        try store.deleteNoteFile(id: first.id, in: remaining)
+        try store.save(state: state)
 
-        XCTAssertFalse(FileManager.default.fileExists(
-            atPath: store.notesDirectoryURL.appendingPathComponent(first.id.filename).path
-        ))
-        XCTAssertEqual(try store.loadBoardState(), remaining)
+        XCTAssertEqual(try String(contentsOf: store.noteFileURL, encoding: .utf8), state.markdownContent)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.stateFileURL.path))
+        XCTAssertEqual(try store.loadState(), state)
     }
 
-    func testFileStoreDeleteMissingNoteFileStillSavesLayout() throws {
+    func testFileStoreMigratesLegacyBoardLayoutAndMergesNotes() throws {
         let store = makeStore()
-        let (state, _, _) = makePersistedState()
-        XCTAssertNoThrow(try store.deleteNoteFile(id: StickyNoteId(), in: state))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: store.layoutFileURL.path))
-        XCTAssertEqual(try store.loadBoardState().notes.count, 2)
+        try FileManager.default.createDirectory(at: store.legacyNotesDirectoryURL, withIntermediateDirectories: true)
+
+        let id1 = UUID()
+        let id2 = UUID()
+        let layoutJSON = """
+        {
+          "activeNoteId": { "rawValue": "\(id2.uuidString)" },
+          "visibility": "visible",
+          "notes": [
+            {
+              "id": { "rawValue": "\(id1.uuidString)" },
+              "frame": { "x": 10, "y": 20, "width": 300, "height": 320 },
+              "createdAt": "2026-12-20T10:00:00Z",
+              "updatedAt": "2026-12-20T10:00:00Z"
+            },
+            {
+              "id": { "rawValue": "\(id2.uuidString)" },
+              "frame": { "x": 44, "y": 55, "width": 310, "height": 330 },
+              "createdAt": "2026-12-20T11:00:00Z",
+              "updatedAt": "2026-12-20T11:00:00Z"
+            }
+          ]
+        }
+        """
+        try layoutJSON.write(to: store.legacyLayoutFileURL, atomically: true, encoding: .utf8)
+        try "First note".write(
+            to: store.legacyNotesDirectoryURL.appendingPathComponent("\(id1.uuidString.lowercased()).md"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try "Second note".write(
+            to: store.legacyNotesDirectoryURL.appendingPathComponent("\(id2.uuidString.lowercased()).md"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let migrated = try store.loadState()
+        XCTAssertEqual(migrated.visibility, .visible)
+        XCTAssertEqual(migrated.frame, StickyNoteFrame(x: 44, y: 55, width: 310, height: 330))
+        XCTAssertEqual(migrated.markdownContent, "First note\n\n---\n\nSecond note")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.noteFileURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.stateFileURL.path))
     }
 
-    func testFileStoreLoadCapsNotesAtMaximumCount() throws {
-        let store = makeStore()
-        let notes = (0..<12).map { _ in makeNote() }
-        let state = StickyBoardState(visibility: .visible, notes: notes, activeNoteId: notes[0].id)
-        try store.saveLayout(for: state)
+    // MARK: - NotePatch & NoteHistoryLog
 
-        let loaded = try store.loadBoardState()
-        XCTAssertEqual(loaded.notes.count, StickyBoardState.maxNoteCount)
-        XCTAssertEqual(loaded.notes.map(\.id), notes.prefix(10).map(\.id))
-        XCTAssertTrue(loaded.notes.allSatisfy { $0.markdownContent.isEmpty })
+    func testNotePatchHandlesUnicodeAndEmojiSurrogatePairs() {
+        let oldText = "hello 😀 café"
+        let newText = "hello 😁 café!"
+        let patch = NotePatch.compute(from: oldText, to: newText)
+        let applied = patch.apply(to: oldText)
+        XCTAssertEqual(applied?.text, newText)
+        let reverted = patch.revert(from: newText)
+        XCTAssertEqual(reverted?.text, oldText)
+    }
+
+    func testNoteHistoryUndoRedoPersistsAcrossReload() {
+        let store = makeStore()
+        let log = NoteHistoryLog(fileURL: store.historyFileURL, initialText: "start", now: now)
+
+        log.recordEdit(
+            to: "start one",
+            selectionBefore: NoteSelectionRange(location: 5, length: 0),
+            selectionAfter: NoteSelectionRange(location: 9, length: 0),
+            now: now.addingTimeInterval(2)
+        )
+        log.recordEdit(
+            to: "start one two",
+            selectionBefore: NoteSelectionRange(location: 9, length: 0),
+            selectionAfter: NoteSelectionRange(location: 13, length: 0),
+            now: now.addingTimeInterval(4)
+        )
+
+        // Reload as if the app quit and relaunched.
+        let reloaded = NoteHistoryLog(fileURL: store.historyFileURL, initialText: "start one two", now: now.addingTimeInterval(5))
+        XCTAssertTrue(reloaded.canUndo)
+        let firstUndo = reloaded.undo(now: now.addingTimeInterval(6))
+        XCTAssertEqual(firstUndo?.newText, "start one")
+        XCTAssertEqual(firstUndo?.newSelectedRange, NSRange(location: 9, length: 0))
+
+        // Reload while undone — redo cursor must also persist!
+        let reloadedUndone = NoteHistoryLog(fileURL: store.historyFileURL, initialText: "start one", now: now.addingTimeInterval(7))
+        XCTAssertTrue(reloadedUndone.canUndo)
+        XCTAssertTrue(reloadedUndone.canRedo)
+
+        let redone = reloadedUndone.redo(now: now.addingTimeInterval(8))
+        XCTAssertEqual(redone?.newText, "start one two")
+        XCTAssertEqual(redone?.newSelectedRange, NSRange(location: 13, length: 0))
+    }
+
+    func testNoteHistoryCoalescesRapidTypingAndRespectsBreak() {
+        let store = makeStore()
+        let log = NoteHistoryLog(fileURL: store.historyFileURL, initialText: "", now: now)
+        log.recordEdit(to: "a", selectionBefore: NoteSelectionRange(location: 0, length: 0), selectionAfter: NoteSelectionRange(location: 1, length: 0), now: now.addingTimeInterval(0.1))
+        log.recordEdit(to: "ab", selectionBefore: NoteSelectionRange(location: 1, length: 0), selectionAfter: NoteSelectionRange(location: 2, length: 0), now: now.addingTimeInterval(0.2))
+        log.recordEdit(to: "abc", selectionBefore: NoteSelectionRange(location: 2, length: 0), selectionAfter: NoteSelectionRange(location: 3, length: 0), now: now.addingTimeInterval(0.3))
+        XCTAssertEqual(log.undoCount, 1)
+
+        log.breakCoalescing()
+        log.recordEdit(to: "abcd", selectionBefore: NoteSelectionRange(location: 3, length: 0), selectionAfter: NoteSelectionRange(location: 4, length: 0), now: now.addingTimeInterval(0.35))
+        XCTAssertEqual(log.undoCount, 2)
+        XCTAssertEqual(log.undo()?.newText, "abc")
+        XCTAssertEqual(log.undo()?.newText, "")
+    }
+
+    func testNoteHistorySevenDayRetentionPrunesOldEntriesCleanly() {
+        let store = makeStore()
+        let eightDaysAgo = now.addingTimeInterval(-8 * 24 * 60 * 60)
+        let twoDaysAgo = now.addingTimeInterval(-2 * 24 * 60 * 60)
+
+        let log = NoteHistoryLog(fileURL: store.historyFileURL, initialText: "day0", now: eightDaysAgo)
+        log.recordEdit(
+            to: "day0 old",
+            selectionBefore: NoteSelectionRange(location: 4, length: 0),
+            selectionAfter: NoteSelectionRange(location: 8, length: 0),
+            now: eightDaysAgo.addingTimeInterval(60),
+            breakCoalescing: true
+        )
+        log.recordEdit(
+            to: "day0 old recent",
+            selectionBefore: NoteSelectionRange(location: 8, length: 0),
+            selectionAfter: NoteSelectionRange(location: 15, length: 0),
+            now: twoDaysAgo,
+            breakCoalescing: true
+        )
+
+        // Reload at `now` triggers 7-day pruning.
+        let reloaded = NoteHistoryLog(fileURL: store.historyFileURL, initialText: "day0 old recent", now: now)
+        XCTAssertEqual(reloaded.undoCount, 1)
+        XCTAssertEqual(reloaded.undo(now: now)?.newText, "day0 old")
+        XCTAssertNil(reloaded.undo(now: now))
+    }
+
+    func testNoteHistoryReconcilesExternalEditAndCorruptTrailingLine() throws {
+        let store = makeStore()
+        let log = NoteHistoryLog(fileURL: store.historyFileURL, initialText: "v1", now: now)
+        log.recordEdit(
+            to: "v2",
+            selectionBefore: NoteSelectionRange(location: 0, length: 2),
+            selectionAfter: NoteSelectionRange(location: 2, length: 0),
+            now: now.addingTimeInterval(2)
+        )
+        // Simulate a truncated/corrupt trailing JSONL line.
+        let corrupted = try String(contentsOf: store.historyFileURL, encoding: .utf8) + "{\"t\":\"p\",\"bad"
+        try corrupted.write(to: store.historyFileURL, atomically: true, encoding: .utf8)
+
+        // External edit changed note.md to "v3".
+        let reloaded = NoteHistoryLog(fileURL: store.historyFileURL, initialText: "v3", now: now.addingTimeInterval(5))
+        XCTAssertEqual(reloaded.text, "v3")
+        XCTAssertEqual(reloaded.undo()?.newText, "v2")
+        XCTAssertEqual(reloaded.undo()?.newText, "v1")
     }
 
     // MARK: - MarkdownLineEditor: todo
@@ -1324,34 +1114,18 @@ final class GlassNotesCoreTests: XCTestCase {
         impl.cleanupTempDirectories()
         super.tearDown()
     }
-    func testStickyNoteIdFilenameIsLowercasedUUIDMarkdown() { impl.testStickyNoteIdFilenameIsLowercasedUUIDMarkdown() }
-    func testFrameConstantsAndCanAddNote() { impl.testFrameConstantsAndCanAddNote() }
-    func testToggleVisibilityFromHiddenSpawnsCenteredFirstNote() { impl.testToggleVisibilityFromHiddenSpawnsCenteredFirstNote() }
-    func testToggleVisibilityFromVisibleHidesBoard() { impl.testToggleVisibilityFromVisibleHidesBoard() }
-    func testToggleVisibilityFromHiddenKeepsExistingNotesAndValidActiveNote() { impl.testToggleVisibilityFromHiddenKeepsExistingNotesAndValidActiveNote() }
-    func testToggleVisibilityFromHiddenFallsBackToLastNoteWhenActiveIsInvalid() { impl.testToggleVisibilityFromHiddenFallsBackToLastNoteWhenActiveIsInvalid() }
-    func testShowBoardWhenVisibleIsNoOp() { impl.testShowBoardWhenVisibleIsNoOp() }
-    func testShowBoardFromHiddenSpawnsFirstNoteWhenEmpty() { impl.testShowBoardFromHiddenSpawnsFirstNoteWhenEmpty() }
-    func testHideBoard() { impl.testHideBoard() }
-    func testAddNoteCascadesFromAnchorBy28Points() { impl.testAddNoteCascadesFromAnchorBy28Points() }
-    func testAddNoteClampsOffsetFrameInsideScreen() { impl.testAddNoteClampsOffsetFrameInsideScreen() }
-    func testAddNoteWithNoAnchorCentersAndShowsBoard() { impl.testAddNoteWithNoAnchorCentersAndShowsBoard() }
-    func testAddNoteUpToTenThenEleventhIsRejectedWithNoteLimitReached() { impl.testAddNoteUpToTenThenEleventhIsRejectedWithNoteLimitReached() }
-    func testDeleteNonActiveNoteKeepsActiveNote() { impl.testDeleteNonActiveNoteKeepsActiveNote() }
-    func testDeleteActiveNoteActivatesLastRemainingNote() { impl.testDeleteActiveNoteActivatesLastRemainingNote() }
-    func testDeleteWithDanglingActiveFallsBackToLastNote() { impl.testDeleteWithDanglingActiveFallsBackToLastNote() }
-    func testDeleteLastNoteHidesBoardAndClearsActive() { impl.testDeleteLastNoteHidesBoardAndClearsActive() }
-    func testDeleteAbsentNoteIsNoOp() { impl.testDeleteAbsentNoteIsNoOp() }
-    func testUpdateNoteContent() { impl.testUpdateNoteContent() }
-    func testUpdateNoteFrameClampsToMinimumSize() { impl.testUpdateNoteFrameClampsToMinimumSize() }
-    func testFocusNote() { impl.testFocusNote() }
+    func testFrameConstantsAndHelpers() { impl.testFrameConstantsAndHelpers() }
+    func testSingleNoteToggleVisibilityAndShowHide() { impl.testSingleNoteToggleVisibilityAndShowHide() }
+    func testSingleNoteUpdateContentAndFrame() { impl.testSingleNoteUpdateContentAndFrame() }
     func testFileStoreURLsAndDefaultDirectory() { impl.testFileStoreURLsAndDefaultDirectory() }
-    func testFileStoreLoadsEmptyHiddenStateWhenNoLayoutExists() throws { try impl.testFileStoreLoadsEmptyHiddenStateWhenNoLayoutExists() }
-    func testFileStoreRoundTripWritesPlainMarkdownFilesAndLayout() throws { try impl.testFileStoreRoundTripWritesPlainMarkdownFilesAndLayout() }
-    func testFileStoreMissingNoteFileLoadsAsEmptyContent() throws { try impl.testFileStoreMissingNoteFileLoadsAsEmptyContent() }
-    func testFileStoreDeleteNoteFileRemovesMarkdownAndPersistsLayout() throws { try impl.testFileStoreDeleteNoteFileRemovesMarkdownAndPersistsLayout() }
-    func testFileStoreDeleteMissingNoteFileStillSavesLayout() throws { try impl.testFileStoreDeleteMissingNoteFileStillSavesLayout() }
-    func testFileStoreLoadCapsNotesAtMaximumCount() throws { try impl.testFileStoreLoadCapsNotesAtMaximumCount() }
+    func testFileStoreLoadsDefaultWhenEmpty() throws { try impl.testFileStoreLoadsDefaultWhenEmpty() }
+    func testFileStoreRoundTripWritesNoteAndState() throws { try impl.testFileStoreRoundTripWritesNoteAndState() }
+    func testFileStoreMigratesLegacyBoardLayoutAndMergesNotes() throws { try impl.testFileStoreMigratesLegacyBoardLayoutAndMergesNotes() }
+    func testNotePatchHandlesUnicodeAndEmojiSurrogatePairs() { impl.testNotePatchHandlesUnicodeAndEmojiSurrogatePairs() }
+    func testNoteHistoryUndoRedoPersistsAcrossReload() { impl.testNoteHistoryUndoRedoPersistsAcrossReload() }
+    func testNoteHistoryCoalescesRapidTypingAndRespectsBreak() { impl.testNoteHistoryCoalescesRapidTypingAndRespectsBreak() }
+    func testNoteHistorySevenDayRetentionPrunesOldEntriesCleanly() { impl.testNoteHistorySevenDayRetentionPrunesOldEntriesCleanly() }
+    func testNoteHistoryReconcilesExternalEditAndCorruptTrailingLine() throws { try impl.testNoteHistoryReconcilesExternalEditAndCorruptTrailingLine() }
     func testToggleTodoCyclesPlainUncheckedCheckedPlain() { impl.testToggleTodoCyclesPlainUncheckedCheckedPlain() }
     func testToggleTodoConvertsBulletsAndPreservesIndent() { impl.testToggleTodoConvertsBulletsAndPreservesIndent() }
     func testToggleTodoOnEmptyTextInsertsUncheckedItem() { impl.testToggleTodoOnEmptyTextInsertsUncheckedItem() }
@@ -1411,34 +1185,18 @@ final class GlassNotesCoreTests: XCTestCase {
 }
 #else
 struct GlassNotesCoreTests {
-    @Test func testStickyNoteIdFilenameIsLowercasedUUIDMarkdown() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testStickyNoteIdFilenameIsLowercasedUUIDMarkdown() }
-    @Test func testFrameConstantsAndCanAddNote() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testFrameConstantsAndCanAddNote() }
-    @Test func testToggleVisibilityFromHiddenSpawnsCenteredFirstNote() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testToggleVisibilityFromHiddenSpawnsCenteredFirstNote() }
-    @Test func testToggleVisibilityFromVisibleHidesBoard() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testToggleVisibilityFromVisibleHidesBoard() }
-    @Test func testToggleVisibilityFromHiddenKeepsExistingNotesAndValidActiveNote() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testToggleVisibilityFromHiddenKeepsExistingNotesAndValidActiveNote() }
-    @Test func testToggleVisibilityFromHiddenFallsBackToLastNoteWhenActiveIsInvalid() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testToggleVisibilityFromHiddenFallsBackToLastNoteWhenActiveIsInvalid() }
-    @Test func testShowBoardWhenVisibleIsNoOp() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testShowBoardWhenVisibleIsNoOp() }
-    @Test func testShowBoardFromHiddenSpawnsFirstNoteWhenEmpty() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testShowBoardFromHiddenSpawnsFirstNoteWhenEmpty() }
-    @Test func testHideBoard() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testHideBoard() }
-    @Test func testAddNoteCascadesFromAnchorBy28Points() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testAddNoteCascadesFromAnchorBy28Points() }
-    @Test func testAddNoteClampsOffsetFrameInsideScreen() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testAddNoteClampsOffsetFrameInsideScreen() }
-    @Test func testAddNoteWithNoAnchorCentersAndShowsBoard() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testAddNoteWithNoAnchorCentersAndShowsBoard() }
-    @Test func testAddNoteUpToTenThenEleventhIsRejectedWithNoteLimitReached() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testAddNoteUpToTenThenEleventhIsRejectedWithNoteLimitReached() }
-    @Test func testDeleteNonActiveNoteKeepsActiveNote() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testDeleteNonActiveNoteKeepsActiveNote() }
-    @Test func testDeleteActiveNoteActivatesLastRemainingNote() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testDeleteActiveNoteActivatesLastRemainingNote() }
-    @Test func testDeleteWithDanglingActiveFallsBackToLastNote() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testDeleteWithDanglingActiveFallsBackToLastNote() }
-    @Test func testDeleteLastNoteHidesBoardAndClearsActive() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testDeleteLastNoteHidesBoardAndClearsActive() }
-    @Test func testDeleteAbsentNoteIsNoOp() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testDeleteAbsentNoteIsNoOp() }
-    @Test func testUpdateNoteContent() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testUpdateNoteContent() }
-    @Test func testUpdateNoteFrameClampsToMinimumSize() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testUpdateNoteFrameClampsToMinimumSize() }
-    @Test func testFocusNote() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testFocusNote() }
+    @Test func testFrameConstantsAndHelpers() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testFrameConstantsAndHelpers() }
+    @Test func testSingleNoteToggleVisibilityAndShowHide() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testSingleNoteToggleVisibilityAndShowHide() }
+    @Test func testSingleNoteUpdateContentAndFrame() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testSingleNoteUpdateContentAndFrame() }
     @Test func testFileStoreURLsAndDefaultDirectory() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testFileStoreURLsAndDefaultDirectory() }
-    @Test func testFileStoreLoadsEmptyHiddenStateWhenNoLayoutExists() throws { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; try impl.testFileStoreLoadsEmptyHiddenStateWhenNoLayoutExists() }
-    @Test func testFileStoreRoundTripWritesPlainMarkdownFilesAndLayout() throws { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; try impl.testFileStoreRoundTripWritesPlainMarkdownFilesAndLayout() }
-    @Test func testFileStoreMissingNoteFileLoadsAsEmptyContent() throws { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; try impl.testFileStoreMissingNoteFileLoadsAsEmptyContent() }
-    @Test func testFileStoreDeleteNoteFileRemovesMarkdownAndPersistsLayout() throws { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; try impl.testFileStoreDeleteNoteFileRemovesMarkdownAndPersistsLayout() }
-    @Test func testFileStoreDeleteMissingNoteFileStillSavesLayout() throws { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; try impl.testFileStoreDeleteMissingNoteFileStillSavesLayout() }
-    @Test func testFileStoreLoadCapsNotesAtMaximumCount() throws { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; try impl.testFileStoreLoadCapsNotesAtMaximumCount() }
+    @Test func testFileStoreLoadsDefaultWhenEmpty() throws { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; try impl.testFileStoreLoadsDefaultWhenEmpty() }
+    @Test func testFileStoreRoundTripWritesNoteAndState() throws { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; try impl.testFileStoreRoundTripWritesNoteAndState() }
+    @Test func testFileStoreMigratesLegacyBoardLayoutAndMergesNotes() throws { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; try impl.testFileStoreMigratesLegacyBoardLayoutAndMergesNotes() }
+    @Test func testNotePatchHandlesUnicodeAndEmojiSurrogatePairs() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testNotePatchHandlesUnicodeAndEmojiSurrogatePairs() }
+    @Test func testNoteHistoryUndoRedoPersistsAcrossReload() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testNoteHistoryUndoRedoPersistsAcrossReload() }
+    @Test func testNoteHistoryCoalescesRapidTypingAndRespectsBreak() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testNoteHistoryCoalescesRapidTypingAndRespectsBreak() }
+    @Test func testNoteHistorySevenDayRetentionPrunesOldEntriesCleanly() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testNoteHistorySevenDayRetentionPrunesOldEntriesCleanly() }
+    @Test func testNoteHistoryReconcilesExternalEditAndCorruptTrailingLine() throws { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; try impl.testNoteHistoryReconcilesExternalEditAndCorruptTrailingLine() }
     @Test func testToggleTodoCyclesPlainUncheckedCheckedPlain() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testToggleTodoCyclesPlainUncheckedCheckedPlain() }
     @Test func testToggleTodoConvertsBulletsAndPreservesIndent() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testToggleTodoConvertsBulletsAndPreservesIndent() }
     @Test func testToggleTodoOnEmptyTextInsertsUncheckedItem() { let impl = GlassNotesCoreTestImpl(); defer { impl.cleanupTempDirectories() }; impl.testToggleTodoOnEmptyTextInsertsUncheckedItem() }

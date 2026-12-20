@@ -1,16 +1,24 @@
 import AppKit
 import GlassNotesCore
 
-/// Plain-text editor for one sticky note.
+/// Plain-text editor for the single continuous note.
 ///
 /// Markdown styling is applied as attributes only (see
-/// `reapplyMarkdownStyling()`), so the underlying characters never change and
-/// the undo stack stays clean. Structural edits from the toolbar buttons and
-/// checkbox clicks go through native `shouldChangeText` / `replaceCharacters`
-/// / `didChangeText`, which makes Command+Z undo them natively.
+/// `reapplyMarkdownStyling()` / `restyleParagraphs(in:)`), so the underlying
+/// characters never change. Undo/redo is handled by the persistent
+/// `NoteHistoryLog` through `undo(_:)` / `redo(_:)` rather than `NSTextView`'s
+/// ephemeral in-memory `NSUndoManager`.
 @MainActor
 final class MarkdownNoteTextView: NSTextView {
     private static let baseFontSize: CGFloat = 14
+
+    var onRequestUndo: (() -> Void)?
+    var onRequestRedo: (() -> Void)?
+    var canUndoProvider: (() -> Bool)?
+    var canRedoProvider: (() -> Bool)?
+    var onBeforeStructuralEdit: (() -> Void)?
+
+    private var isApplyingHistoryTransition = false
 
     // NSTextView's designated initializer must be overridden: calling
     // super.init(frame:) alone reaches the unimplemented
@@ -23,8 +31,7 @@ final class MarkdownNoteTextView: NSTextView {
     convenience init() {
         // Build the text system explicitly: passing a nil text container
         // to the designated initializer leaves the view with no text
-        // storage at all (measured: textStorage and textContainer are nil
-        // and string assignments are silently dropped).
+        // storage at all.
         let textStorage = NSTextStorage()
         let layoutManager = NSLayoutManager()
         textStorage.addLayoutManager(layoutManager)
@@ -43,13 +50,13 @@ final class MarkdownNoteTextView: NSTextView {
     private func configureTextView() {
         drawsBackground = false
         isRichText = false
-        allowsUndo = true
+        allowsUndo = false
         isAutomaticQuoteSubstitutionEnabled = false
         isAutomaticDashSubstitutionEnabled = false
         isAutomaticTextReplacementEnabled = false
         isVerticallyResizable = true
         isHorizontallyResizable = false
-        textContainerInset = NSSize(width: 14, height: 8)
+        textContainerInset = NSSize(width: 14, height: 10)
         font = Self.baseParagraphFont
         textColor = .labelColor
         typingAttributes = baseAttributes
@@ -57,6 +64,54 @@ final class MarkdownNoteTextView: NSTextView {
             textContainer.widthTracksTextView = true
             textContainer.lineFragmentPadding = 0
         }
+    }
+
+    // MARK: - Persistent Undo / Redo
+
+    @objc func undo(_ sender: Any?) {
+        onRequestUndo?()
+    }
+
+    @objc func redo(_ sender: Any?) {
+        onRequestRedo?()
+    }
+
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(undo(_:)) {
+            return canUndoProvider?() ?? false
+        }
+        if menuItem.action == #selector(redo(_:)) {
+            return canRedoProvider?() ?? false
+        }
+        return super.validateMenuItem(menuItem)
+    }
+
+    /// Applies an undo/redo patch directly to the text storage without
+    /// triggering a new history entry and while keeping the viewport steady.
+    func applyHistoryTransition(_ transition: NoteHistoryTransition) {
+        guard let textStorage else { return }
+        let fullLen = textStorage.length
+        let range = transition.replacementRange
+        guard range.location >= 0, range.location + range.length <= fullLen else {
+            return
+        }
+
+        isApplyingHistoryTransition = true
+        textStorage.beginEditing()
+        textStorage.replaceCharacters(in: range, with: transition.replacementText)
+        textStorage.endEditing()
+
+        let insertedLen = (transition.replacementText as NSString).length
+        let affectedRange = NSRange(location: range.location, length: insertedLen)
+        restyleParagraphs(in: affectedRange)
+
+        let totalLength = (string as NSString).length
+        let clampedLoc = min(max(0, transition.newSelectedRange.location), totalLength)
+        let clampedLen = min(max(0, transition.newSelectedRange.length), totalLength - clampedLoc)
+        let sel = NSRange(location: clampedLoc, length: clampedLen)
+        setSelectedRange(sel)
+        scrollRangeToVisible(sel)
+        isApplyingHistoryTransition = false
     }
 
     // MARK: - Base styling
@@ -100,26 +155,47 @@ final class MarkdownNoteTextView: NSTextView {
 
     // MARK: - Markdown styling
 
-    /// Reapplies all markdown attributes from `MarkdownStyleTokenizer`.
-    ///
-    /// Only attributes change: the text characters and the undo stack are
-    /// untouched because the update runs inside `beginEditing()` /
-    /// `endEditing()` on the text storage.
+    /// Reapplies markdown attributes across the entire document.
     func reapplyMarkdownStyling() {
         guard let textStorage, textStorage.length > 0 else { return }
+        applyStyling(to: NSRange(location: 0, length: textStorage.length))
+    }
 
-        let fullRange = NSRange(location: 0, length: textStorage.length)
-        let tokens = MarkdownStyleTokenizer.tokenize(textStorage.string)
+    /// Reapplies markdown attributes only for the paragraph(s) overlapping
+    /// `range`, keeping typing O(edited line length) even on very long notes.
+    func restyleParagraphs(in range: NSRange) {
+        guard let textStorage, textStorage.length > 0 else { return }
+        let ns = textStorage.string as NSString
+        let clampedLoc = min(max(0, range.location), ns.length)
+        let clampedEnd = min(max(clampedLoc, range.location + range.length), ns.length)
+        let clampedRange = NSRange(location: clampedLoc, length: clampedEnd - clampedLoc)
+        let paragraphRange = ns.paragraphRange(for: clampedRange)
+        guard paragraphRange.length > 0 else { return }
+        applyStyling(to: paragraphRange)
+    }
+
+    private func applyStyling(to range: NSRange) {
+        guard let textStorage else { return }
+        let fullLength = textStorage.length
+        guard range.location >= 0, range.location + range.length <= fullLength, range.length > 0 else {
+            return
+        }
+
+        let ns = textStorage.string as NSString
+        let slice = ns.substring(with: range)
+        let tokens = MarkdownStyleTokenizer.tokenize(slice)
 
         textStorage.beginEditing()
-        textStorage.setAttributes(baseAttributes, range: fullRange)
+        textStorage.setAttributes(baseAttributes, range: range)
 
         for token in tokens {
-            let range = token.range
-            guard range.location >= 0,
-                  range.length > 0,
-                  range.location <= fullRange.length,
-                  range.location + range.length <= fullRange.length
+            let tokenRange = NSRange(
+                location: range.location + token.range.location,
+                length: token.range.length
+            )
+            guard tokenRange.location >= range.location,
+                  tokenRange.length > 0,
+                  tokenRange.location + tokenRange.length <= range.location + range.length
             else { continue }
 
             var attributes: [NSAttributedString.Key: Any] = [:]
@@ -154,7 +230,9 @@ final class MarkdownNoteTextView: NSTextView {
             case .inlineCode:
                 break
             }
-            textStorage.addAttributes(attributes, range: range)
+            if !attributes.isEmpty {
+                textStorage.addAttributes(attributes, range: tokenRange)
+            }
         }
 
         textStorage.endEditing()
@@ -164,12 +242,23 @@ final class MarkdownNoteTextView: NSTextView {
     // MARK: - Text changes
 
     override func didChangeText() {
-        reapplyMarkdownStyling()
+        if !isApplyingHistoryTransition {
+            let edited = textStorage?.editedRange ?? NSRange(location: 0, length: 0)
+            if edited.location != NSNotFound {
+                restyleParagraphs(in: edited)
+            } else {
+                reapplyMarkdownStyling()
+            }
+        }
         super.didChangeText()
     }
 
-    /// Applies a structured markdown edit through the native text system so
-    /// it participates in undo exactly like typed text.
+    override func paste(_ sender: Any?) {
+        onBeforeStructuralEdit?()
+        super.paste(sender)
+    }
+
+    /// Applies a structured markdown edit as its own discrete undo step.
     func applyMarkdownEdit(_ edit: MarkdownEditResult) {
         let replacementRange = edit.replacementRange
         guard replacementRange.location != NSNotFound,
@@ -177,6 +266,8 @@ final class MarkdownNoteTextView: NSTextView {
               replacementRange.length >= 0,
               replacementRange.location + replacementRange.length <= (string as NSString).length
         else { return }
+
+        onBeforeStructuralEdit?()
 
         guard shouldChangeText(in: replacementRange, replacementString: edit.replacementText) else {
             return
@@ -189,8 +280,7 @@ final class MarkdownNoteTextView: NSTextView {
         let clampedLocation = min(max(0, newRange.location), totalLength)
         let clampedLength = min(max(0, newRange.length), totalLength - clampedLocation)
         setSelectedRange(NSRange(location: clampedLocation, length: clampedLength))
-
-        reapplyMarkdownStyling()
+        onBeforeStructuralEdit?()
     }
 
     override func insertNewline(_ sender: Any?) {
@@ -262,9 +352,6 @@ final class MarkdownNoteTextView: NSTextView {
         let glyphCount = layoutManager.numberOfGlyphs
         guard glyphIndex < glyphCount, glyphCount > 0 else { return false }
 
-        // The click must hit an actual glyph on this line, not empty space
-        // past the end of the line. The line fragment's used rect spans
-        // exactly the laid-out glyphs of the line (in container coords).
         var lineGlyphRange = NSRange(location: 0, length: 0)
         let lineUsedRect = layoutManager.lineFragmentUsedRect(
             forGlyphAt: glyphIndex,
@@ -293,6 +380,16 @@ final class MarkdownNoteTextView: NSTextView {
         let hasShift = event.modifierFlags.contains(.shift)
         let characters = event.charactersIgnoringModifiers?.lowercased() ?? ""
 
+        // Persistent Undo / Redo.
+        if characters == "z" {
+            if hasShift {
+                redo(nil)
+            } else {
+                undo(nil)
+            }
+            return true
+        }
+
         // Custom markdown shortcuts.
         if !hasShift && characters == "l" {
             applyTodoToggle()
@@ -313,8 +410,7 @@ final class MarkdownNoteTextView: NSTextView {
             return true
         }
 
-        // Everything else (Command+A/Z/Shift+Z/C/V/X/N/W, ...) falls through
-        // to AppKit so the main menu and responder chain handle it natively.
+        // Everything else (Command+A/C/V/X/W/Q, ...) falls through to AppKit.
         return super.performKeyEquivalent(with: event)
     }
 }
